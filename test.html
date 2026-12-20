@@ -27,11 +27,18 @@ coexistence and idle-shutdown behavior can be checked in a plain browser
     body.dashboard-active touch-controls {
       display: none !important;
     }
+    #tv-controls[hidden] { display: none; }
   </style>
 </head>
 
 <body>
   <cast-media-player></cast-media-player>
+  <div id="source-name" hidden></div>
+  <div id="tv-controls" hidden>
+    <div data-command="previous"><svg viewBox="6 6 12 12"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg></div>
+    <div data-command="play_pause"><svg viewBox="4 5 16 14"><path d="M4 5v14l9-7zM14 5h2v14h-2zm4 0h2v14h-2z"/></svg></div>
+    <div data-command="next"><svg viewBox="6 6 12 12"><path d="M6 18l8.5-6L6 6zM16 6v12h2V6z"/></svg></div>
+  </div>
   <iframe id="dashboard-frame" hidden allow="autoplay"></iframe>
   <div id="results"></div>
 
@@ -52,6 +59,7 @@ coexistence and idle-shutdown behavior can be checked in a plain browser
     let currentMedia = null; // media info as the framework would report it
     const mediaLoads = [];   // every playerManager.load() request
     const playerStopCalls = [];
+    const transportCalls = [];
 
     const mockPlayerManager = {
       setMessageInterceptor(type, fn) { messageInterceptors[type] = fn; },
@@ -60,18 +68,21 @@ coexistence and idle-shutdown behavior can be checked in a plain browser
       getMediaInformation() { return currentMedia; },
       setMediaInformation() {},
       load(request) { mediaLoads.push(request); currentMedia = request.media; },
+      play() { transportCalls.push('play'); },
+      pause() { transportCalls.push('pause'); },
       stop() { playerStopCalls.push(true); currentMedia = null; playerState = 'IDLE'; },
     };
 
     // no touch input: the keepalive must arm on Android TV / plain TVs too
     let touchSupported = false;
+    let displaySupported = true;
     const mockContext = {
       getPlayerManager() { return mockPlayerManager; },
       addCustomMessageListener(namespace, cb) { customMessageListeners[namespace] = cb; },
       addEventListener(type, fn) { contextEventListeners[type] = fn; },
       getSenders() { return connectedSenders; },
       sendCustomMessage(namespace, senderId, data) { sentMessages.push({ namespace, senderId, data }); },
-      getDeviceCapabilities() { return { touch_input_supported: touchSupported }; },
+      getDeviceCapabilities() { return { display_supported: displaySupported, touch_input_supported: touchSupported }; },
       start(options) { startOptions = options; },
       stop() { stopCalls.push(true); },
     };
@@ -81,7 +92,7 @@ coexistence and idle-shutdown behavior can be checked in a plain browser
         messages: {
           MessageType: { PLAY: 'PLAY', LOAD: 'LOAD', QUEUE_UPDATE: 'QUEUE_UPDATE' },
           Command: { ALL_BASIC_MEDIA: 12303, QUEUE_NEXT: 64, QUEUE_PREV: 128 },
-          PlayerState: { IDLE: 'IDLE', PLAYING: 'PLAYING' },
+          PlayerState: { IDLE: 'IDLE', PLAYING: 'PLAYING', PAUSED: 'PAUSED' },
           StreamType: { BUFFERED: 'BUFFERED' },
           RepeatMode: { REPEAT_SINGLE: 'REPEAT_SINGLE' },
           LoadRequestData: function () {},
@@ -294,6 +305,74 @@ coexistence and idle-shutdown behavior can be checked in a plain browser
     const repeatUpdate = { repeatMode: 'REPEAT_ALL' };
     check('non-jump QUEUE_UPDATE passed through', queueUpdate(repeatUpdate), repeatUpdate);
     check('non-jump QUEUE_UPDATE sends nothing', sentMessages.length, msgCountBeforeJump + 2);
+
+    // --- TV overlay: source name and remote buttons ------------------------
+    const sourceEl = document.getElementById('source-name');
+    const controlsEl = document.getElementById('tv-controls');
+    const press = (key, repeat = false) => {
+      const event = new KeyboardEvent('keydown', { key, repeat, bubbles: true, cancelable: true });
+      document.body.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    const showMedia = (uri, contentId = 'http://example/single/1.mp3') => {
+      currentMedia = { contentId, customData: { uri } };
+      playerState = 'PLAYING';
+      eventListeners['MEDIA_STATUS']();
+    };
+    const lastCommand = () => sentMessages[sentMessages.length - 1].data.command;
+
+    showMedia('spotify--abc://track/1');
+    check('keys untouched while a dashboard is shown', press('ArrowUp'), false);
+    customMessageListeners[testNs]({ senderId: 'sender-1', data: { type: 'hide_dashboard' } });
+    check('source name shown', sourceEl.hidden ? null : sourceEl.textContent, 'Spotify');
+    showMedia('library://track/1');
+    check('unknown source hidden', sourceEl.hidden, true);
+    showMedia('spotify--abc://track/1', 'http://example/flow/1.mp3');
+    check('source hidden for a flow stream', sourceEl.hidden, true);
+    touchSupported = true;
+    showMedia('spotify--abc://track/1');
+    check('source hidden on touch devices', sourceEl.hidden, true);
+    check('keys untouched on touch devices', press('ArrowUp'), false);
+    touchSupported = false;
+    displaySupported = false;
+    showMedia('spotify--abc://track/1');
+    check('source hidden without a display', sourceEl.hidden, true);
+    displaySupported = true;
+
+    // CAF's TV overlay, as far as the icons depend on it
+    check('no icons without the TV overlay', document.getElementById('metadata-icons'), null);
+    const overlayEl = document.createElement('tv-overlay');
+    overlayEl.attachShadow({ mode: 'open' }).innerHTML =
+      '<h2 id="castMetadataSubtitle"><span>Artist</span></h2><h2 id="castMetadataSubtitle2"></h2>';
+    mpEl.attachShadow({ mode: 'open' }).appendChild(overlayEl);
+    showMedia('spotify--abc://track/1');
+    showMedia('spotify--abc://track/2');
+    check('icon styles added once', overlayEl.shadowRoot.querySelectorAll('style').length, 1);
+    check('artist has an icon', getComputedStyle(
+      overlayEl.shadowRoot.querySelector('span'), '::before').webkitMaskImage.startsWith('url('), true);
+
+    check('OK keeps its CAF meaning while closed', press('Enter'), false);
+    check('Right keeps its CAF meaning while closed', press('ArrowRight'), false);
+    check('Up opens the buttons', press('ArrowUp') && !controlsEl.hidden, true);
+    check('holding Up keeps them open', press('ArrowUp', true) && !controlsEl.hidden, true);
+    press('Enter');
+    check('next is selected first', lastCommand(), 'next');
+    playerState = 'IDLE';
+    eventListeners['MEDIA_STATUS']();
+    const sentBefore = sentMessages.length;
+    check('OK on next works again between tracks', press('Enter') && sentMessages.length, sentBefore + 1);
+    playerState = 'PLAYING';
+    press('ArrowLeft'); press('Enter');
+    check('OK on play/pause pauses', transportCalls.join(), 'pause');
+    playerState = 'PAUSED';
+    press('Enter');
+    check('OK on play/pause resumes', transportCalls.join(), 'pause,play');
+    press('ArrowLeft'); press('ArrowLeft'); press('Enter');
+    check('selection stops at previous', lastCommand(), 'previous');
+    check('Down closes the buttons', press('ArrowDown') && controlsEl.hidden, true);
+    press('ArrowUp');
+    [...armedTimers.values()].find(timer => timer.ms === 6000).fn();
+    check('buttons close by themselves', controlsEl.hidden, true);
 
     document.getElementById('results').innerHTML = results
       .map(r => `<div class="${r.pass ? 'pass' : 'fail'}">${r.pass ? 'PASS' : 'FAIL'} — ${r.label}` +
