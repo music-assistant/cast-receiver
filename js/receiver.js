@@ -112,6 +112,7 @@ function hideDashboard() {
 
 // show the MA dashboard fullscreen and hide the audio media player
 function showDashboard({ url }) {
+  hideTvControls();
   dashboardFrameEl.src = url;
   dashboardFrameEl.hidden = false;
   mediaPlayerEl.hidden = true;
@@ -167,6 +168,139 @@ playerManager.setMessageInterceptor(
   }
 )
 
+// --- TV overlay: source name and remote-operated buttons ---------------------
+// CAF's TV player draws neither, and cast.framework.ui.Controls only covers
+// touch devices. Touch displays keep their own CAF controls.
+const CONTROLS_HIDE_SEC = 6;
+const SOURCE_NAMES = {
+  apple_music: 'Apple Music',
+  bandcamp: 'Bandcamp',
+  deezer: 'Deezer',
+  qobuz: 'Qobuz',
+  soundcloud: 'SoundCloud',
+  spotify: 'Spotify',
+  tidal: 'TIDAL',
+  tunein: 'TuneIn',
+  ytmusic: 'YouTube Music',
+};
+
+const sourceNameEl = document.getElementById('source-name');
+const tvControlsEl = document.getElementById('tv-controls');
+const tvButtons = [...tvControlsEl.querySelectorAll('[data-command]')];
+let selectedButton = 0;
+let controlsTimer = null;
+
+function isTv() {
+  const capabilities = context.getDeviceCapabilities() || {};
+  return !!capabilities.display_supported && !capabilities.touch_input_supported;
+}
+
+// "spotify--Fr6uMSDW://track/..." -> "Spotify". A flow stream keeps the media
+// item it was loaded with, so its uri says nothing about the current track.
+function sourceName(info) {
+  const uri = info && info.customData && info.customData.uri;
+  if (!uri || (info.contentId || '').includes('/flow/')) return '';
+  return SOURCE_NAMES[uri.split('://')[0].split('--')[0]] || '';
+}
+
+function updateSourceName() {
+  const name = isTv() ? sourceName(playerManager.getMediaInformation()) : '';
+  sourceNameEl.textContent = name;
+  sourceNameEl.hidden = !name;
+}
+
+// Icons in front of the artist and the album. CAF has no option for them, so
+// they go into the shadow root of its TV overlay. If CAF renames these internals
+// the icons just disappear.
+const PERSON_ICON = 'M12 12c2.2 0 4-1.8 4-4s-1.8-4-4-4-4 1.8-4 4 1.8 4 4 4zm0 2c-2.7 0-8 1.3-8 4v2h16v-2c0-2.7-5.3-4-8-4z';
+const ALBUM_ICON = 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 14.5a4.5 4.5 0 1 1 0-9 4.5 4.5 0 0 1 0 9zm0-5.5a1 1 0 1 0 0 2 1 1 0 0 0 0-2z';
+
+function iconRule(selector, path) {
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="2 2 20 20"><path d="${path}"/></svg>`;
+  return `${selector} > span::before {
+    content: '';
+    display: inline-block;
+    width: 0.9em;
+    height: 0.9em;
+    margin-right: 0.45em;
+    vertical-align: -0.08em;
+    background: currentColor;
+    -webkit-mask: url("data:image/svg+xml,${encodeURIComponent(svg)}") center / contain no-repeat;
+  }`;
+}
+
+function addMetadataIcons() {
+  const overlay = mediaPlayerEl.shadowRoot && mediaPlayerEl.shadowRoot.querySelector('tv-overlay');
+  const root = overlay && overlay.shadowRoot;
+  if (!root || root.getElementById('metadata-icons')) return;
+  const style = document.createElement('style');
+  style.id = 'metadata-icons';
+  style.textContent =
+    iconRule('#castMetadataSubtitle', PERSON_ICON) + iconRule('#castMetadataSubtitle2', ALBUM_ICON);
+  root.appendChild(style);
+}
+
+function selectButton(index) {
+  selectedButton = Math.max(0, Math.min(tvButtons.length - 1, index));
+  tvButtons.forEach((el, i) => el.classList.toggle('selected', i === selectedButton));
+}
+
+function hideTvControls() {
+  clearTimeout(controlsTimer);
+  controlsTimer = null;
+  tvControlsEl.hidden = true;
+}
+
+function showTvControls() {
+  if (tvControlsEl.hidden) {
+    selectButton(tvButtons.findIndex(el => el.dataset.command === 'next'));
+    tvControlsEl.hidden = false;
+  }
+  clearTimeout(controlsTimer);
+  controlsTimer = setTimeout(hideTvControls, CONTROLS_HIDE_SEC * 1000);
+}
+
+function runTvCommand(command) {
+  if (command === 'play_pause') {
+    const state = playerManager.getPlayerState();
+    if (state === cast.framework.messages.PlayerState.PAUSED) {
+      playerManager.play();
+    } else if (state !== cast.framework.messages.PlayerState.IDLE) {
+      playerManager.pause();
+    }
+    return;
+  }
+  context.sendCustomMessage(NAMESPACE, undefined, { type: PLAYER_COMMAND_TYPE, command });
+}
+
+// Up/Down open the buttons. While they are closed every other key keeps its
+// CAF meaning (OK pauses, Left/Right seek).
+function onRemoteKey(event) {
+  if (!isTv() || !dashboardFrameEl.hidden) return;
+  const open = !tvControlsEl.hidden;
+  // the player is briefly IDLE between tracks: open buttons keep working then,
+  // or a second OK on "next" would reach CAF and pause
+  const idle = playerManager.getPlayerState() === cast.framework.messages.PlayerState.IDLE;
+  if (idle && !open) return;
+  if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+    // a held key must not flicker the buttons
+    if (!event.repeat) { if (open) hideTvControls(); else showTvControls(); }
+  } else if (open && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+    selectButton(selectedButton + (event.key === 'ArrowRight' ? 1 : -1));
+    showTvControls();
+  } else if (open && event.key === 'Enter') {
+    if (!event.repeat) runTvCommand(tvButtons[selectedButton].dataset.command);
+    showTvControls();
+  } else {
+    return;
+  }
+  event.preventDefault();
+  event.stopImmediatePropagation();
+}
+
+// capture phase: ahead of CAF's own key handling
+window.addEventListener('keydown', onRemoteKey, true);
+
 // Audio and dashboard coexist in one session: a LOAD while a dashboard is
 // shown plays behind it (the dashboard renders the now-playing state itself);
 // the media player UI is only visible when no dashboard is active.
@@ -174,7 +308,11 @@ playerManager.setMessageInterceptor(
 // re-evaluate the idle shutdown on every player state change
 playerManager.addEventListener(
   cast.framework.events.EventType.MEDIA_STATUS,
-  () => updateIdleShutdownTimer()
+  () => {
+    updateIdleShutdownTimer();
+    updateSourceName();
+    addMetadataIcons();
+  }
 );
 
 // a sender (dis)connecting also changes whether we may idle-shut-down

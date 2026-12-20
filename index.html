@@ -43,12 +43,66 @@ Cast.
     body.dashboard-active touch-controls {
       display: none !important;
     }
+
+    /* TV overlay: source name and buttons for the remote. Lined up with CAF's
+       TV layout, measured on Android TV at 1280x720: text at x=100, a 60px
+       logo at y=110, cover down to y=610. */
+    #source-name,
+    #tv-controls {
+      position: fixed;
+      left: 7.8125vw;
+      z-index: 10;
+      color: #fff;
+      font-family: 'Google Sans', Roboto, sans-serif;
+    }
+
+    #source-name {
+      top: 15.28vh;
+      margin-left: 10.5vh;
+      line-height: 8.33vh;
+      font-size: 2.78vh;
+      opacity: 0.8;
+    }
+
+    #tv-controls {
+      bottom: 15.28vh;
+      display: flex;
+      gap: 2vh;
+    }
+
+    #tv-controls > div {
+      width: 7vh;
+      height: 7vh;
+      padding: 1.8vh;
+      box-sizing: border-box;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.15);
+      fill: #fff;
+    }
+
+    #tv-controls > .selected {
+      background: #fff;
+      fill: #000;
+    }
+
+    #source-name[hidden],
+    #tv-controls[hidden],
+    body.dashboard-active #source-name,
+    body.dashboard-active #tv-controls {
+      display: none;
+    }
   </style>
 </head>
 
 <body>
 
   <cast-media-player></cast-media-player>
+  <div id="source-name" hidden></div>
+  <div id="tv-controls" hidden>
+    <div data-command="previous"><svg viewBox="6 6 12 12"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg></div>
+    <div data-command="play_pause"><svg viewBox="4 5 16 14"><path d="M4 5v14l9-7zM14 5h2v14h-2zm4 0h2v14h-2z"/></svg></div>
+    <div data-command="next"><svg viewBox="6 6 12 12"><path d="M6 18l8.5-6L6 6zM16 6v12h2V6z"/></svg></div>
+  </div>
   <!-- Shown fullscreen instead of the media player while a dashboard (e.g. a party view) is active -->
   <iframe id="dashboard-frame" hidden allow="autoplay"></iframe>
 
