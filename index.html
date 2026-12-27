@@ -40,8 +40,70 @@ Cast.
        devices (Nest Hub) via an injected <touch-controls> overlay. While a
        dashboard is active both must stay hidden regardless. */
     body.dashboard-active cast-media-player,
-    body.dashboard-active touch-controls {
+    body.dashboard-active touch-controls,
+    body.dashboard-active #lyrics-overlay {
       display: none !important;
+    }
+
+    /* Lyrics overlay for the currently playing track */
+    #lyrics-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 50;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 6vh 8vw 16vh;
+      box-sizing: border-box;
+      background: linear-gradient(180deg, rgba(10, 10, 14, 0.86) 0%, rgba(10, 10, 14, 0.78) 80%, rgba(10, 10, 14, 0.94) 100%);
+      color: #fff;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      pointer-events: none;
+    }
+
+    #lyrics-overlay[hidden] {
+      display: none !important;
+    }
+
+    #lyrics-container {
+      width: 100%;
+      max-width: 900px;
+      max-height: 100%;
+      overflow-y: auto;
+      scrollbar-width: none;
+      text-align: center;
+      padding: 20vh 0;
+      box-sizing: border-box;
+    }
+
+    #lyrics-container::-webkit-scrollbar {
+      display: none;
+    }
+
+    .lyrics-line {
+      font-size: clamp(1.35rem, 3.2vw, 2.2rem);
+      line-height: 1.5;
+      margin: 0.45em 0;
+      color: rgba(255, 255, 255, 0.42);
+      transition: color 0.25s ease, transform 0.25s ease;
+    }
+
+    .lyrics-line.past {
+      color: rgba(255, 255, 255, 0.26);
+    }
+
+    .lyrics-line.active {
+      color: #ffffff;
+      font-weight: 600;
+      transform: scale(1.04);
+    }
+
+    .lyrics-plain {
+      font-size: clamp(1.15rem, 2.6vw, 1.7rem);
+      line-height: 1.6;
+      white-space: pre-wrap;
+      color: rgba(255, 255, 255, 0.88);
     }
   </style>
 </head>
@@ -49,6 +111,9 @@ Cast.
 <body>
 
   <cast-media-player></cast-media-player>
+  <div id="lyrics-overlay" hidden>
+    <div id="lyrics-container"></div>
+  </div>
   <!-- Shown fullscreen instead of the media player while a dashboard (e.g. a party view) is active -->
   <iframe id="dashboard-frame" hidden allow="autoplay"></iframe>
 

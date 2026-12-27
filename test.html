@@ -24,7 +24,18 @@ coexistence and idle-shutdown behavior can be checked in a plain browser
 
     /* mirrors index.html - keep in sync */
     body.dashboard-active cast-media-player,
-    body.dashboard-active touch-controls {
+    body.dashboard-active touch-controls,
+    body.dashboard-active #lyrics-overlay {
+      display: none !important;
+    }
+
+    #lyrics-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 50;
+    }
+
+    #lyrics-overlay[hidden] {
       display: none !important;
     }
   </style>
@@ -32,6 +43,9 @@ coexistence and idle-shutdown behavior can be checked in a plain browser
 
 <body>
   <cast-media-player></cast-media-player>
+  <div id="lyrics-overlay" hidden>
+    <div id="lyrics-container"></div>
+  </div>
   <iframe id="dashboard-frame" hidden allow="autoplay"></iframe>
   <div id="results"></div>
 
@@ -50,6 +64,7 @@ coexistence and idle-shutdown behavior can be checked in a plain browser
     const contextEventListeners = {};  // context-level listeners (sender connect/disconnect)
 
     let currentMedia = null; // media info as the framework would report it
+    let currentTimeSec = 0;  // player position as the framework would report it
     const mediaLoads = [];   // every playerManager.load() request
     const playerStopCalls = [];
 
@@ -59,6 +74,7 @@ coexistence and idle-shutdown behavior can be checked in a plain browser
       getPlayerState() { return playerState; },
       getMediaInformation() { return currentMedia; },
       setMediaInformation() {},
+      getCurrentTimeSec() { return currentTimeSec; },
       load(request) { mediaLoads.push(request); currentMedia = request.media; },
       stop() { playerStopCalls.push(true); currentMedia = null; playerState = 'IDLE'; },
     };
@@ -294,6 +310,105 @@ coexistence and idle-shutdown behavior can be checked in a plain browser
     const repeatUpdate = { repeatMode: 'REPEAT_ALL' };
     check('non-jump QUEUE_UPDATE passed through', queueUpdate(repeatUpdate), repeatUpdate);
     check('non-jump QUEUE_UPDATE sends nothing', sentMessages.length, msgCountBeforeJump + 2);
+
+    // --- lyrics overlay ---------------------------------------------------
+    customMessageListeners[testNs]({ senderId: 'sender-1', data: { type: 'hide_dashboard' } });
+    armedTimers.clear();
+    armedIntervals.clear();
+    const overlayEl = document.getElementById('lyrics-overlay');
+    const lyricsContainer = document.getElementById('lyrics-container');
+    const lyricsMessage = data => customMessageListeners[testNs]({ senderId: 'sender-1', data });
+    const lyricsInterval = () => [...armedIntervals.values()].find(i => i.ms === 200);
+
+    playerState = 'PLAYING';
+    currentMedia = { contentId: 'http://example/track.mp3', metadata: {} };
+    currentTimeSec = 10;
+    lyricsMessage({
+      type: 'lyrics', key: 'q1:i1', uri: 'library://track/1',
+      lrc: '[ti:Song]\n[00:05.00]Hello\n[00:12.00]World', plain: 'ignored',
+    });
+    check('lyrics overlay shown for LRC', overlayEl.hidden, false);
+    check('lyrics lines rendered', lyricsContainer.children.length, 2);
+    check('lyrics metadata tag ignored', lyricsContainer.children[0].textContent, 'Hello');
+    check('first line active at track time', lyricsContainer.children[0].classList.contains('active'), true);
+    check('lyrics sync interval armed while playing', !!lyricsInterval(), true);
+    const lyricsTick = lyricsInterval().fn;
+
+    currentTimeSec = 13;
+    lyricsTick();
+    check('second line active after crossing its timestamp', lyricsContainer.children[1].classList.contains('active'), true);
+    check('first line marked past', lyricsContainer.children[0].classList.contains('past'), true);
+
+    // sectionStartTimeInMedia offsets the stream position within a flow stream
+    currentMedia.metadata = { sectionStartTimeInMedia: 10 };
+    currentTimeSec = 12;
+    lyricsTick();
+    check('no line active before first timestamp in section', lyricsContainer.querySelector('.active'), null);
+    currentTimeSec = 18;
+    lyricsTick();
+    check('section start offsets sync to the track', lyricsContainer.children[0].classList.contains('active'), true);
+
+    // leaving PLAYING stops the sync timer; playing again re-arms it
+    playerState = 'IDLE';
+    eventListeners['MEDIA_STATUS']();
+    check('lyrics sync interval stopped when not playing', !lyricsInterval(), true);
+    playerState = 'PLAYING';
+    eventListeners['MEDIA_STATUS']();
+    check('lyrics sync interval re-armed when playing', !!lyricsInterval(), true);
+
+    // multiple timestamps on one line repeat it at each time
+    lyricsMessage({
+      type: 'lyrics', key: 'q1:i1b', uri: 'library://track/1b',
+      lrc: '[00:05.00][00:20.00]Chorus', plain: '',
+    });
+    check('repeated timestamp line expanded', lyricsContainer.children.length, 2);
+    check('repeated timestamp text', lyricsContainer.children[1].textContent, 'Chorus');
+
+    // plain lyrics have no sync timer
+    armedIntervals.clear();
+    lyricsMessage({
+      type: 'lyrics', key: 'q1:i2', uri: 'library://track/2',
+      lrc: '', plain: 'Plain line 1\nPlain line 2',
+    });
+    check('plain lyrics overlay shown', overlayEl.hidden, false);
+    check('plain lyrics rendered in one block', lyricsContainer.children.length, 1);
+    check('plain lyrics class', lyricsContainer.children[0].className, 'lyrics-plain');
+    check('plain lyrics text', lyricsContainer.children[0].textContent, 'Plain line 1\nPlain line 2');
+    check('no sync interval for plain lyrics', armedIntervals.size, 0);
+
+    // an empty lyrics message clears the overlay (new track without lyrics)
+    lyricsMessage({ type: 'lyrics', key: 'q1:i3', uri: 'library://track/3', lrc: '', plain: '' });
+    check('empty lyrics message hides overlay', overlayEl.hidden, true);
+    check('empty lyrics message clears container', lyricsContainer.children.length, 0);
+
+    // lyrics are rendered as text, never as markup
+    lyricsMessage({
+      type: 'lyrics', key: 'q1:i4', uri: 'library://track/4',
+      lrc: '[00:01.00]<img src=x onerror=alert(1)>', plain: '',
+    });
+    check('lyrics never inject elements', lyricsContainer.querySelector('img'), null);
+    check('lyrics keep markup characters as text',
+      lyricsContainer.children[0].textContent, '<img src=x onerror=alert(1)>');
+
+    // LOAD of a new media clears stale lyrics; the dashboard keepalive does not
+    lyricsMessage({
+      type: 'lyrics', key: 'q1:i5', uri: 'library://track/5',
+      lrc: '[00:01.00]Previous track', plain: '',
+    });
+    check('lyrics shown before LOAD', overlayEl.hidden, false);
+    messageInterceptors['LOAD']({ media: { contentId: keepaliveUrl } });
+    check('keepalive LOAD keeps the lyrics', overlayEl.hidden, false);
+    messageInterceptors['LOAD']({ media: { contentId: 'http://example/next.mp3' } });
+    check('new media LOAD clears previous lyrics', overlayEl.hidden, true);
+    check('new media LOAD empties the lyrics container', lyricsContainer.children.length, 0);
+
+    // a dashboard takes over the screen, hiding the lyrics overlay via CSS
+    customMessageListeners[testNs]({
+      senderId: 'sender-1',
+      data: { type: 'show_dashboard', url: dashboardUrl },
+    });
+    check('lyrics overlay hidden while dashboard active', getComputedStyle(overlayEl).display, 'none');
+    customMessageListeners[testNs]({ senderId: 'sender-1', data: { type: 'hide_dashboard' } });
 
     document.getElementById('results').innerHTML = results
       .map(r => `<div class="${r.pass ? 'pass' : 'fail'}">${r.pass ? 'PASS' : 'FAIL'} — ${r.label}` +
